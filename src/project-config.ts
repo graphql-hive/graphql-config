@@ -219,7 +219,14 @@ function match(filepath: string, dirpath: string, pointer?: Pointer): boolean {
     const normalizedFilepath = normalize(isAbsolute(filepath) ? relative(dirpath, filepath) : filepath)
       .split('\\')
       .join('/');
-    return minimatch(normalizedFilepath, normalize(pointer).split('\\').join('/'), { dot: true });
+
+    const isNegated = pointer.startsWith('!');
+    const pointerBody = isNegated ? pointer.slice(1) : pointer;
+    const isUrl = /^[a-zA-Z][a-zA-Z\d+.-]*:\/\//.test(pointerBody);
+    const relativePointer = !isUrl && isAbsolute(pointerBody) ? relative(dirpath, pointerBody) : pointerBody;
+    const normalizedPointer = `${isNegated ? '!' : ''}${normalize(relativePointer).split('\\').join('/')}`;
+
+    return minimatch(normalizedFilepath, normalizedPointer, { dot: true });
   }
 
   if (typeof pointer === 'object') {
