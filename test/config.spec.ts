@@ -276,6 +276,180 @@ runTests({ async: loadConfig, sync: loadConfigSync })((load, mode) => {
       expect(config.getProjectForFile('./foo/ignored/component.ts').name).toBe('bar');
     });
 
+    const absolutePath = (...parts: string[]) => path.resolve(temp.dir, ...parts);
+    const withForwardSlashes = (p: string) => p.split(path.sep).join('/');
+
+    test('absolute schema pointer matches absolute and relative filepaths', async () => {
+      const absFoo = absolutePath('foo.graphql');
+      const absBar = absolutePath('bar.graphql');
+
+      temp.createFile(
+        '.graphqlrc',
+        `
+        projects:
+          bar:
+            schema:
+              '${absBar}':
+                noop: true
+            include: ./bar-only/*.ts
+          foo:
+            schema: '${absFoo}'
+            include: ./foo-only/*.ts
+        `,
+      );
+
+      const config = await load({ rootDir: temp.dir });
+
+      expect(config.getProjectForFile(absFoo).name).toBe('foo');
+      expect(config.getProjectForFile(withForwardSlashes(absFoo)).name).toBe('foo');
+      expect(config.getProjectForFile('./foo.graphql').name).toBe('foo');
+      expect(config.getProjectForFile(absBar).name).toBe('bar');
+      expect(config.getProjectForFile('./bar.graphql').name).toBe('bar');
+    });
+
+    test('absolute documents glob matches absolute and relative filepaths', async () => {
+      const absBar = absolutePath('bar.graphql');
+      const absDoc = absolutePath('documents/nested/doc.graphql');
+
+      temp.createFile(
+        '.graphqlrc',
+        `
+        projects:
+          bar:
+            schema: '${absBar}'
+            include: ./bar-only/*.ts
+          foo:
+            schema: ./foo.graphql
+            documents: '${absolutePath('documents')}/**/*.graphql'
+            include: ./foo-only/*.ts
+        `,
+      );
+
+      const config = await load({ rootDir: temp.dir });
+
+      expect(config.getProjectForFile(absDoc).name).toBe('foo');
+      expect(config.getProjectForFile(withForwardSlashes(absDoc)).name).toBe('foo');
+      expect(config.getProjectForFile('./documents/nested/doc.graphql').name).toBe('foo');
+      // relative schema pointer still matches an absolute filepath
+      expect(config.getProjectForFile(absolutePath('foo.graphql')).name).toBe('foo');
+      expect(config.getProjectForFile('./bar.graphql').name).toBe('bar');
+    });
+
+    test('absolute include and exclude pointers match absolute and relative filepaths', async () => {
+      temp.createFile(
+        '.graphqlrc',
+        `
+        projects:
+          foo:
+            schema: ./foo.graphql
+            include: '${absolutePath('foo')}/*.ts'
+            exclude: '${absolutePath('foo/ignored')}/**'
+          bar:
+            schema: ./bar.graphql
+            documents: ./documents/**/*.graphql
+        `,
+      );
+
+      const config = await load({ rootDir: temp.dir });
+
+      const absComponent = absolutePath('foo/component.ts');
+      const absIgnoredComponent = absolutePath('foo/ignored/component.ts');
+
+      expect(config.getProjectForFile(absComponent).name).toBe('foo');
+      expect(config.getProjectForFile(withForwardSlashes(absComponent)).name).toBe('foo');
+      expect(config.getProjectForFile('./foo/component.ts').name).toBe('foo');
+      // excluded by absolute exclude, falls back to the next project
+      expect(config.getProjectForFile(absIgnoredComponent).name).toBe('bar');
+      expect(config.getProjectForFile('./foo/ignored/component.ts').name).toBe('bar');
+    });
+
+    test('absolute pointer outside dirpath matches sibling filepaths', async () => {
+      temp.createFile(
+        '.graphqlrc',
+        `
+        projects:
+          bar:
+            schema: ./bar.graphql
+            include: ./bar-only/*.ts
+          rel:
+            schema: ../shared/rel.graphql
+            include: ./rel-only/*.ts
+          foo:
+            schema: '${absolutePath('../schemas/api.graphql')}'
+            include: ./foo-only/*.ts
+          qux:
+            schema: '${absolutePath('../schemas')}/*.graphql'
+            include: ./qux-only/*.ts
+        `,
+      );
+
+      const config = await load({ rootDir: temp.dir });
+
+      expect(config.getProjectForFile(absolutePath('../schemas/api.graphql')).name).toBe('foo');
+      expect(config.getProjectForFile('../schemas/api.graphql').name).toBe('foo');
+      expect(config.getProjectForFile(absolutePath('../schemas/other.graphql')).name).toBe('qux');
+      expect(config.getProjectForFile('../schemas/other.graphql').name).toBe('qux');
+      // relative `..` pointer still matches absolute and relative filepaths
+      expect(config.getProjectForFile(absolutePath('../shared/rel.graphql')).name).toBe('rel');
+      expect(config.getProjectForFile('../shared/rel.graphql').name).toBe('rel');
+    });
+
+    test('negated absolute include pointer behaves like a relative negated pointer', async () => {
+      temp.createFile(
+        '.graphqlrc',
+        `
+        projects:
+          foo:
+            schema: ./foo.graphql
+            include: '!${absolutePath('foo/ignored')}/**'
+          bar:
+            schema: ./bar.graphql
+            include: '!./foo/ignored/**'
+        `,
+      );
+
+      const config = await load({ rootDir: temp.dir });
+      const foo = config.getProject('foo');
+      const bar = config.getProject('bar');
+
+      expect(foo.match(absolutePath('foo/component.ts'))).toBe(true);
+      expect(foo.match(absolutePath('foo/ignored/component.ts'))).toBe(false);
+      expect(foo.match('./foo/component.ts')).toBe(true);
+      expect(foo.match('./foo/ignored/component.ts')).toBe(false);
+
+      expect(bar.match(absolutePath('foo/component.ts'))).toBe(true);
+      expect(bar.match(absolutePath('foo/ignored/component.ts'))).toBe(false);
+      expect(bar.match('./foo/component.ts')).toBe(true);
+      expect(bar.match('./foo/ignored/component.ts')).toBe(false);
+
+      expect(config.getProjectForFile(absolutePath('foo/component.ts')).name).toBe('foo');
+      expect(() => config.getProjectForFile(absolutePath('foo/ignored/component.ts'))).toThrow(
+        /doesn't match any project/,
+      );
+    });
+
+    test('URL schema pointer is left alone and does not match local files', async () => {
+      temp.createFile(
+        '.graphqlrc',
+        `
+        projects:
+          foo:
+            schema: 'http://localhost:9000/graphql'
+            include: ./foo/*.ts
+          bar:
+            schema: ./bar.graphql
+            include: ./bar-only/*.ts
+        `,
+      );
+
+      const config = await load({ rootDir: temp.dir });
+
+      expect(config.getProjectForFile('./foo/component.ts').name).toBe('foo');
+      expect(config.getProjectForFile(absolutePath('foo/component.ts')).name).toBe('foo');
+      expect(config.getProject('foo').match('./unrelated.graphql')).toBe(false);
+      expect(config.getProjectForFile('./bar.graphql').name).toBe('bar');
+    });
+
     test.each(['loadDocumentsSync', 'loadDocuments'] as const)('%s uses exclude', async (method) => {
       temp.createFile(
         '.graphqlrc',
